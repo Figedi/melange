@@ -59,3 +59,6 @@ dist/
 
 # Cloud benchmark state and results (scripts/cloud-bench.sh)
 .cloud-bench/
+
+# Local npm CLI builds
+/.native/

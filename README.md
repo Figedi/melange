@@ -269,3 +269,7 @@ The [contributing guide](https://melange.sh/docs/contributing/) covers the archi
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
+
+## Installing this fork with pnpm
+
+The root package provides the Go CLI. Pin the full Git commit of this fork when installing it as a development dependency, then run `pnpm exec melange version`. The first run builds the CLI with the Go toolchain specified in `go.mod` and caches it inside the installed package. Installation itself runs no build scripts. For offline or read-only workers, build during image preparation and preserve the package directory. The TypeScript client remains in `clients/typescript`.

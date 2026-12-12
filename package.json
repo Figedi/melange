@@ -1,0 +1,12 @@
+{
+  "name": "@figedi/melange-cli",
+  "version": "0.11.0-portal.3",
+  "private": true,
+  "description": "Melange CLI built from this checkout on first use",
+  "license": "MIT",
+  "main": "./cli.cjs",
+  "bin": {
+    "melange": "./cli.cjs"
+  },
+  "files": ["cli.cjs", "go.mod", "go.sum", "main.go", "internal", "pkg", "THIRD_PARTY_NOTICES"]
+}
