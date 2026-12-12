@@ -280,6 +280,20 @@ func buildIntersectionGroupBlock(plan ListPlan, idx int, group IntersectionGroup
 	partQueries := make([]SelectStmt, 0, len(group.Parts))
 	for _, part := range group.Parts {
 		partQuery := buildIntersectionPartQuery(plan, part)
+		// MEL-001: INTERSECT already returns a set. Avoid hashing or sorting the
+		// full input of each leg before PostgreSQL can intersect it. A
+		// singleton group renders without the set operator, so leave its
+		// original duplicate handling intact.
+		if len(group.Parts) > 1 {
+			partQuery.Distinct = false
+			if union, ok := partQuery.FromExpr.(UnionSubquery); ok {
+				union.All = true
+				for i := range union.Queries {
+					union.Queries[i].Distinct = false
+				}
+				partQuery.FromExpr = union
+			}
+		}
 		partQueries = append(partQueries, partQuery)
 	}
 

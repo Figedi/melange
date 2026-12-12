@@ -169,3 +169,18 @@ func TestIntersectionGroup_FallsBackWhenCyclic(t *testing.T) {
 		t.Errorf("expected excluded relation banned to still compose, got:\n%s", sql)
 	}
 }
+
+// MEL-001 covers the multi-input optimization and singleton fallback.
+func TestIntersectionGroupDeduplicatesOnce(t *testing.T) {
+	plan := planWithIntersectionGroup(composableLookup())
+	sql := groupBlockSQL(t, plan)
+	if !strings.Contains(sql, "INTERSECT") || !strings.Contains(sql, "UNION ALL") || strings.Contains(sql, "SELECT DISTINCT") {
+		t.Errorf("expected set semantics at the intersection boundary:\n%s", sql)
+	}
+	// A single input is rendered as a subquery without INTERSECT.
+	plan.Analysis.IntersectionGroups[0].Parts = plan.Analysis.IntersectionGroups[0].Parts[:1]
+	sql = groupBlockSQL(t, plan)
+	if strings.Contains(sql, "UNION ALL") || !strings.Contains(sql, "UNION") {
+		t.Errorf("singleton lost its duplicate elimination:\n%s", sql)
+	}
+}

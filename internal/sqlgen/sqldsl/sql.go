@@ -218,12 +218,16 @@ func (i IntersectSubquery) TableAlias() string {
 // Example: UnionSubquery{Queries: [q1, q2], Alias: "up"}
 // Renders: (q1 UNION q2) AS up
 type UnionSubquery struct {
+	All     bool // MEL-001: Keep duplicates when the enclosing operator already removes them.
 	Queries []SelectStmt
 	Alias   string
 }
 
 // TableSQL renders the UNION subquery as a FROM clause table expression.
 func (u UnionSubquery) TableSQL() string {
+	if u.All {
+		return renderSetOpSubquery(u.Queries, u.Alias, "UNION ALL")
+	}
 	return renderSetOpSubquery(u.Queries, u.Alias, "UNION")
 }
 

@@ -1,0 +1,49 @@
+# MEL-001: Overlapping grants must yield one object after INTERSECT,
+# even when UNION ALL preserves duplicate inputs.
+tests:
+  - name: intersection_overlapping_grants
+    stages:
+      - model: |
+          model
+            schema 1.1
+          type user
+          type group
+            relations
+              define member: [user]
+          type document
+            relations
+              define active: [user, user:*]
+              define blocked: [user]
+              define viewer: [user, user:*, group#member] and (active but not blocked)
+        tuples:
+          - { user: user:alice, relation: member, object: group:eng }
+          - { user: user:alice, relation: member, object: group:ops }
+          - { user: user:bob, relation: member, object: group:ops }
+
+          - { user: user:alice, relation: viewer, object: document:overlap }
+          - { user: 'user:*', relation: viewer, object: document:overlap }
+          - { user: 'group:eng#member', relation: viewer, object: document:overlap }
+          - { user: 'group:ops#member', relation: viewer, object: document:overlap }
+          - { user: user:alice, relation: active, object: document:overlap }
+          - { user: 'user:*', relation: active, object: document:overlap }
+          - { user: user:bob, relation: blocked, object: document:overlap }
+
+          - { user: 'group:eng#member', relation: viewer, object: document:teams }
+          - { user: 'group:ops#member', relation: viewer, object: document:teams }
+          - { user: 'user:*', relation: active, object: document:teams }
+
+          - { user: user:bob, relation: viewer, object: document:private }
+          - { user: 'user:*', relation: active, object: document:private }
+
+          # Multiple matches on one side cannot substitute for the missing side.
+          - { user: 'group:eng#member', relation: viewer, object: document:inactive }
+          - { user: 'group:ops#member', relation: viewer, object: document:inactive }
+          - { user: user:alice, relation: active, object: document:unassigned }
+          - { user: 'user:*', relation: active, object: document:unassigned }
+        listObjectsAssertions:
+          - request: { user: user:alice, type: document, relation: viewer }
+            expectation: [document:overlap, document:teams]
+          - request: { user: user:bob, type: document, relation: viewer }
+            expectation: [document:private, document:teams]
+          - request: { user: user:carol, type: document, relation: viewer }
+            expectation: [document:overlap]
