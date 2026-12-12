@@ -448,8 +448,12 @@ func composableListSubjectsTarget(plan ListPlan, targetType, targetRelation stri
 // check as the fallback arm; anti-join sites negate the result. The alias only
 // affects the rendered subquery alias and must stay unique within a predicate.
 func composedListObjectsMembership(schema, targetType, targetRel string, objectIDExpr, subjectType, subjectID Expr, alias string, check Expr) Expr {
-	return Or(
-		InFunctionSelect{
+	return Or(composedListObjectsArms(schema, targetType, targetRel, objectIDExpr, subjectType, subjectID, alias, check))
+}
+
+// MEL-002: Use the same two predicates for both OR and UNION composition.
+func composedListObjectsArms(schema, targetType, targetRel string, objectIDExpr, subjectType, subjectID Expr, alias string, check Expr) (Expr, Expr) {
+	return InFunctionSelect{
 			Expr:      objectIDExpr,
 			Schema:    schema,
 			FuncName:  ListObjectsFunctionName(targetType, targetRel),
@@ -457,8 +461,7 @@ func composedListObjectsMembership(schema, targetType, targetRel string, objectI
 			Alias:     alias,
 			SelectCol: "object_id",
 		},
-		And(HasUserset{Source: subjectID}, check),
-	)
+		And(HasUserset{Source: subjectID}, check)
 }
 
 // complexClosureMembership returns the predicate proving the subject holds rel

@@ -369,8 +369,12 @@ func buildIntersectionPartQuery(plan ListPlan, part IntersectionPart) SelectStmt
 				typedCheck := check
 				typedCheck.FilteredType = ptype
 				if composableListTarget(plan, ptype, pr.Relation) {
-					arms = append(arms, And(typed, composedListObjectsMembership(
-						plan.DatabaseSchema, ptype, pr.Relation, childID, SubjectType, SubjectID, "parent_obj", typedCheck)))
+					parents, fallback := composedListObjectsArms(
+						plan.DatabaseSchema, ptype, pr.Relation, childID, SubjectType, SubjectID, "parent_obj", typedCheck)
+					if len(pr.AllowedLinkingTypes) == 1 {
+						return buildIntersectionParentUnion(plan, part, alias, typed, parents, fallback)
+					}
+					arms = append(arms, And(typed, Or(parents, fallback)))
 				} else {
 					arms = append(arms, And(typed, typedCheck))
 				}
@@ -400,6 +404,28 @@ func buildIntersectionPartQuery(plan ListPlan, part IntersectionPart) SelectStmt
 	}
 
 	return q.Build()
+}
+
+// MEL-002: An OR with the userset fallback prevents PostgreSQL from
+// planning IN as a semi-join. Separate the arms for a single composable
+// parent type so an empty parent set can skip the child scan altogether.
+func buildIntersectionParentUnion(plan ListPlan, part IntersectionPart, alias string, typed, parents, fallback Expr) SelectStmt {
+	arm := func(pred Expr) SelectStmt {
+		return Tuples(plan.DatabaseSchema, alias).
+			ObjectType(plan.ObjectType).
+			Relations(part.ParentRelation.LinkingRelation).
+			SelectCol("object_id").
+			Where(typed, pred).Build()
+	}
+	id := Col{Table: "up", Column: "object_id"}
+	stmt := SelectStmt{
+		ColumnExprs: []Expr{id},
+		FromExpr:    UnionSubquery{Alias: "up", Queries: []SelectStmt{arm(parents), arm(fallback)}},
+	}
+	if part.ExcludedRelation != "" {
+		stmt.Where = intersectionPartExclusion(plan, part.ExcludedRelation, id)
+	}
+	return stmt
 }
 
 // buildIntersectionComposedPartQuery builds a composable positive intersection
