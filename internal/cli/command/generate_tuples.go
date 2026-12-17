@@ -25,6 +25,17 @@ type tupleMapping struct {
 	ViewSchema   string `yaml:"view_schema"`
 	Conventions  struct{ Table, ID, Column string }
 	Types        map[string]tupleTable
+	Views        []tupleView
+}
+
+// MEL-008. A secondary view can combine several association tables for
+// the same object type. Each source explicitly selects its direct edges.
+type tupleView struct {
+	Schema, View string
+	Sources      []struct {
+		Type       string
+		tupleTable `yaml:",inline"`
+	}
 }
 type tupleTable struct {
 	Table, ID string
@@ -36,6 +47,22 @@ type tupleRelation struct {
 	Column   string
 	Reverse  bool
 	Constant *string
+	When     map[string]tupleBool
+}
+
+// Do not accept YAML 1.1 strings such as "on" as permission switches.
+type tupleBool bool
+
+func (b *tupleBool) UnmarshalYAML(node *yaml.Node) error {
+	if node.ShortTag() != "!!bool" {
+		return fmt.Errorf("expected boolean tuple predicate")
+	}
+	var v bool
+	if err := node.Decode(&v); err != nil {
+		return err
+	}
+	*b = tupleBool(v)
+	return nil
 }
 
 func init() {
@@ -122,9 +149,53 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 	m.Schema = cmp.Or(m.Schema, "public")
 	m.ViewSchema = cmp.Or(m.ViewSchema, m.Schema)
 	m.View = cmp.Or(m.View, "melange_tuples")
-	for _, name := range []string{m.Schema, m.ViewSchema, m.View} {
+	parts, err := m.branches(ctx, defs, db)
+	if err != nil {
+		return "", err
+	}
+	views := map[string]bool{}
+	var out strings.Builder
+	emit := func(namespace, name string, parts []string) error {
+		if !tupleName.MatchString(namespace) || !tupleName.MatchString(name) || views[namespace+"."+name] || len(parts) == 0 {
+			return fmt.Errorf("invalid, duplicate or empty tuple view %q.%q", namespace, name)
+		}
+		views[namespace+"."+name] = true
+		fmt.Fprintf(&out, "CREATE OR REPLACE VIEW %s.%s AS\n%s;\n", pq.QuoteIdentifier(namespace), pq.QuoteIdentifier(name), strings.Join(parts, "\nUNION ALL\n"))
+		return nil
+	}
+	if err := emit(m.ViewSchema, m.View, parts); err != nil {
+		return "", err
+	}
+	for _, view := range m.Views {
+		var branches []string
+		for _, src := range view.Sources {
+			if src.Table == "" || src.ID == "" || (len(src.Relations) == 0 && len(src.States) == 0 && len(src.Missing) == 0) {
+				return "", fmt.Errorf("%s: explicit source table, id and edges required", view.View)
+			}
+			for _, edge := range src.Relations {
+				if edge.Reverse {
+					return "", fmt.Errorf("%s: secondary views require forward relations", view.View)
+				}
+			}
+			local := tupleMapping{Schema: view.Schema, Conventions: m.Conventions, Types: map[string]tupleTable{src.Type: src.tupleTable}}
+			// Explicit sources can be views, which have no foreign key catalog.
+			p, err := local.branches(ctx, defs, nil)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", view.View, err)
+			}
+			branches = append(branches, p...)
+		}
+		if err := emit(view.Schema, view.View, branches); err != nil {
+			return "", err
+		}
+	}
+	return out.String(), nil
+}
+
+func (m tupleMapping) branches(ctx context.Context, defs []schema.TypeDefinition, db *sql.DB) ([]string, error) {
+	for _, name := range []string{m.Schema} {
 		if !tupleName.MatchString(name) {
-			return "", fmt.Errorf("invalid SQL identifier %q", name)
+			return nil, fmt.Errorf("invalid SQL identifier %q", name)
 		}
 	}
 	types := map[string]map[string][]schema.SubjectTypeRef{}
@@ -135,20 +206,20 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 		}
 	}
 	var parts []string
-	q := pq.QuoteIdentifier
+
 	for _, name := range slices.Sorted(maps.Keys(m.Types)) {
 		t := m.table(name)
 		if types[name] == nil {
-			return "", fmt.Errorf("unknown mapped type %q", name)
+			return nil, fmt.Errorf("unknown mapped type %q", name)
 		}
 		if !tupleName.MatchString(t.Table) || !tupleName.MatchString(t.ID) {
-			return "", fmt.Errorf("%s: invalid table or ID", name)
+			return nil, fmt.Errorf("%s: invalid table or ID", name)
 		}
 		names := slices.Sorted(maps.Keys(t.Relations))
 		if t.States != nil || t.Missing != nil {
 			part, err := m.selectStates(name, t, types[name])
 			if err != nil {
-				return "", fmt.Errorf("%s: %w", name, err)
+				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 			parts = append(parts, part)
 		}
@@ -161,19 +232,19 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 				continue
 			}
 			if len(refs) != 1 || refs[0].Relation != "" || refs[0].Wildcard {
-				return "", fmt.Errorf("%s.%s: expected one direct subject type", name, rel)
+				return nil, fmt.Errorf("%s.%s: expected one direct subject type", name, rel)
 			}
 			part, err := m.selectRelation(ctx, db, name, rel, refs[0].Type)
 			if err != nil {
-				return "", fmt.Errorf("%s.%s: %w", name, rel, err)
+				return nil, fmt.Errorf("%s.%s: %w", name, rel, err)
 			}
 			parts = append(parts, part)
 		}
 	}
 	if len(parts) == 0 {
-		return "", fmt.Errorf("no direct relations selected")
+		return nil, fmt.Errorf("no direct relations selected")
 	}
-	return fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s;\n", q(m.ViewSchema), q(m.View), strings.Join(parts, "\nUNION ALL\n")), nil
+	return parts, nil
 }
 
 // selectRelation emits one branch of the view. A reverse edge uses the
@@ -220,10 +291,20 @@ func (m tupleMapping) selectRelation(ctx context.Context, db *sql.DB, object, re
 			subjectID, objectID = q(source.ID), subjectID
 		}
 	}
+	if edge.When != nil && len(edge.When) == 0 {
+		return "", fmt.Errorf("empty boolean condition")
+	}
+	var predicate strings.Builder
+	for _, col := range slices.Sorted(maps.Keys(edge.When)) {
+		if !tupleName.MatchString(col) {
+			return "", fmt.Errorf("invalid boolean condition column %q", col)
+		}
+		fmt.Fprintf(&predicate, " AND %s IS %t", q(col), edge.When[col])
+	}
 	return fmt.Sprintf(`SELECT %s::text AS subject_type, %s::text AS subject_id,
        %s::text AS relation, %s::text AS object_type, %s::text AS object_id
 FROM %s.%s
-WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')`, pq.QuoteLiteral(subject), subjectID, pq.QuoteLiteral(rel), pq.QuoteLiteral(object), objectID, q(m.Schema), q(source.Table), subjectID, objectID), nil
+WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')%s`, pq.QuoteLiteral(subject), subjectID, pq.QuoteLiteral(rel), pq.QuoteLiteral(object), objectID, q(m.Schema), q(source.Table), subjectID, objectID, predicate.String()), nil
 }
 
 func (m tupleMapping) foreignKey(ctx context.Context, db *sql.DB, from, to tupleTable, column string) (string, error) {

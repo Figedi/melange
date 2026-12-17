@@ -172,3 +172,39 @@ type ticket
 		}
 	}
 }
+
+func TestAssociationViews(t *testing.T) {
+	defs, err := parser.ParseSchemaString("model\n schema 1.1\ntype user\ntype group\n relations\n  define lead: [user]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := `mapping:
+  types: {group: {relations: {lead: {column: owner}}}}
+  views:
+    - schema: membership
+      view: facts
+      sources:
+        - {type: group, table: members, id: team, relations: {lead: {column: staff, when: {active: true, blocked: false}}}}
+        - {type: group, table: managers, id: team, relations: {lead: {column: staff}}}`
+	build := func(data string) (string, error) {
+		m, err := readMapping([]byte(data))
+		if err != nil {
+			return "", err
+		}
+		return m.generate(t.Context(), defs, nil)
+	}
+	got, err := build(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{`"membership"."facts"`, `"membership"."members"`, `"membership"."managers"`, `AND "active" IS true AND "blocked" IS false`} {
+		if !strings.Contains(got, part) {
+			t.Fatal(got)
+		}
+	}
+	for from, to := range map[string]string{"membership": "public;", "active: true": "active: null", "blocked: false": "wrong: 'no'", "facts": "bad view", "type: group": "type: unknown", "members, id: team": "members", "column: staff": "reverse: true", "active: true, blocked: false": "", "lead: {column: staff": "unknown: {column: staff"} {
+		if _, err := build(strings.Replace(config, from, to, 1)); err == nil {
+			t.Errorf("accepted %s", to)
+		}
+	}
+}

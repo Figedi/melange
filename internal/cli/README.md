@@ -74,3 +74,34 @@ OpenFGA JSON. It uses the same DSL parser and reference checks as migration
 generation. The output preserves intersections, unions, relation references
 and tuple traversals before SQL normalization. This command accepts one
 complete schema through stdin.
+
+### MEL-008 — Association views
+
+A model type can collect direct edges from several sources, including
+views. Add named views alongside the default mapping in the same file.
+
+```yaml
+mapping:
+  types:
+    group: {relations: {lead: {column: owner}}}
+  views:
+    - schema: membership
+      view: group_facts
+      sources:
+        - type: group
+          table: members
+          id: team
+          relations:
+            lead: {column: employee, when: {active: true, blocked: false}}
+        - type: group
+          table: managers
+          id: team
+          relations:
+            lead: {column: employee}
+```
+
+Each additional view uses its schema for its sources and destination.
+Name the object ID and select forward edges explicitly. Foreign key
+discovery applies only to the default mapping. Boolean conditions are
+combined with AND. NULL matches neither true nor false. The caller
+controls which views are exposed to the policy engine.
