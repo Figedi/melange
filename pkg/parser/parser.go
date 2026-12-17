@@ -38,6 +38,7 @@ import (
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/language/pkg/go/transformer"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/pthm/melange/melange"
 	"github.com/pthm/melange/pkg/schema"
@@ -114,6 +115,23 @@ func ParseModularSchema(manifestPath string) ([]schema.TypeDefinition, error) {
 // This is the core parser used by both file-based and string-based parsing.
 // Wraps the OpenFGA transformer to convert protobuf models to our format.
 func ParseSchemaString(content string) ([]schema.TypeDefinition, error) {
+	model, err := checkedModel(content)
+	if err != nil {
+		return nil, err
+	}
+	return convertModel(model)
+}
+
+// MEL-007. ParseModelJSON exposes the checked OpenFGA tree before SQL normalization.
+func ParseModelJSON(content string) ([]byte, error) {
+	model, err := checkedModel(content)
+	if err != nil {
+		return nil, err
+	}
+	return protojson.Marshal(model)
+}
+
+func checkedModel(content string) (*openfgav1.AuthorizationModel, error) {
 	model, err := transformDSL(content)
 	if err != nil {
 		return nil, err
@@ -121,7 +139,7 @@ func ParseSchemaString(content string) ([]schema.TypeDefinition, error) {
 	if err := checkReferences(model); err != nil {
 		return nil, err
 	}
-	return convertModel(model)
+	return model, nil
 }
 
 // ParseRecordedSchemaString parses a schema melange has already accepted: the

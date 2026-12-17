@@ -1,6 +1,6 @@
 {
   "name": "@figedi/melange-cli",
-  "version": "0.11.0-portal.4",
+  "version": "0.11.0-portal.5",
   "private": true,
   "description": "Melange CLI built from this checkout on first use",
   "license": "MIT",

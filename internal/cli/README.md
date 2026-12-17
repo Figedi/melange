@@ -66,3 +66,11 @@ the model with the relevant ownership or membership relation. A wildcard
 on its own applies to every subject of that type. As with explicit
 `relations`, supplying either section disables implicit relation discovery
 for that type.
+
+### MEL-007 — Read a model without a database
+
+Run `melange --no-update-check schema parse < permissions.fga` to print
+OpenFGA JSON. It uses the same DSL parser and reference checks as migration
+generation. The output preserves intersections, unions, relation references
+and tuple traversals before SQL normalization. This command accepts one
+complete schema through stdin.
