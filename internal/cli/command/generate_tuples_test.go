@@ -70,13 +70,11 @@ type team
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ name, relations, want string }{
-		{"reverse", "documents: {reverse: true, column: owner_id}", `SELECT 'document'::text AS subject_type, "pk"::text AS subject_id,
-       'documents'::text AS relation, 'team'::text AS object_type, "owner_id"::text AS object_id
+		{"reverse", "documents: {reverse: true, column: owner_id}", `SELECT 'document'::text AS subject_type, "pk"::text AS subject_id, 'documents'::text AS relation, 'team'::text AS object_type, "owner_id"::text AS object_id
 FROM "public"."docs"
-WHERE "pk"::text NOT IN ('', '*') AND "owner_id"::text NOT IN ('', '*')`},
+WHERE ("owner_id"::text NOT IN ('', '*') AND "pk"::text NOT IN ('', '*'))`},
 		{"conventional", "documents: {reverse: true}", `"team_id"::text AS object_id`},
-		{"constant", "organization: {constant: \"O'Brien\"}", `SELECT 'organization'::text AS subject_type, 'O''Brien'::text AS subject_id,
-       'organization'::text AS relation, 'team'::text AS object_type, "team_id"::text AS object_id
+		{"constant", "organization: {constant: \"O'Brien\"}", `SELECT 'organization'::text AS subject_type, 'O''Brien'::text AS subject_id, 'organization'::text AS relation, 'team'::text AS object_type, "team_id"::text AS object_id
 FROM "public"."team"`},
 		{"wildcard", "organization: {constant: '*'}", ""},
 		{"userset", "organization: {constant: 'org#admin'}", ""},
@@ -197,7 +195,7 @@ func TestAssociationViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{`"membership"."facts"`, `"membership"."members"`, `"membership"."managers"`, `AND "active" IS true AND "blocked" IS false`} {
+	for _, part := range []string{`"membership"."facts"`, `"membership"."members"`, `"membership"."managers"`, `AND "active" = TRUE AND "blocked" = FALSE`} {
 		if !strings.Contains(got, part) {
 			t.Fatal(got)
 		}

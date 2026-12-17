@@ -44,9 +44,13 @@ func TestQuoteLiteral(t *testing.T) {
 		{"it's", "'it''s'"},
 		{`back\slash`, ` E'back\\slash'`},
 		{`both'and\`, ` E'both''and\\'`},
+		{"first\n\n  second\r", ` E'first\n\n  second\r'`},
 		{"", "''"},
 	}
 	for _, tt := range tests {
+		if got := Lit(tt.input).SQL(); got != tt.want {
+			t.Errorf("Lit(%q) = %q, want %q", tt.input, got, tt.want)
+		}
 		if got := QuoteLiteral(tt.input); got != tt.want {
 			t.Errorf("QuoteLiteral(%q) = %q, want %q", tt.input, got, tt.want)
 		}

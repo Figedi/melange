@@ -61,9 +61,7 @@ type Lit string
 
 // SQL renders the literal with single quotes.
 func (l Lit) SQL() string {
-	// Escape single quotes by doubling them
-	escaped := strings.ReplaceAll(string(l), "'", "''")
-	return "'" + escaped + "'"
+	return QuoteLiteral(string(l))
 }
 
 // Raw is an escape hatch for arbitrary SQL expressions.

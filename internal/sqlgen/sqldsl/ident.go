@@ -23,8 +23,9 @@ func PrefixIdent(identifier, schema string) string {
 // behavior of github.com/lib/pq.QuoteLiteral without the external dependency.
 func QuoteLiteral(literal string) string {
 	literal = strings.ReplaceAll(literal, `'`, `''`)
-	if strings.Contains(literal, `\`) {
-		literal = strings.ReplaceAll(literal, `\`, `\\`)
+	// Keep multiline values intact through indentation and blank-line handling.
+	if strings.ContainsAny(literal, "\\\n\r") {
+		literal = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`).Replace(literal)
 		return ` E'` + literal + `'`
 	}
 	return `'` + literal + `'`
