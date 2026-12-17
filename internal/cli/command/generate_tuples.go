@@ -21,6 +21,7 @@ import (
 )
 
 type tupleMapping struct {
+	materialized bool
 	Schema, View string
 	ViewSchema   string `yaml:"view_schema"`
 	Conventions  struct{ Table, ID, Column string }
@@ -167,7 +168,22 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 		return "", err
 	}
 	for _, view := range m.Views {
-		var branches []string
+		// MEL-009. One materialization for all projections of a repeated
+		// association source, including projections into different types.
+		scans := map[string]int{}
+		for _, src := range view.Sources {
+			scans[src.Table] += len(src.Relations)
+			if src.States != nil || src.Missing != nil {
+				scans[src.Table]++
+			}
+		}
+		var branches, sources []string
+		for _, table := range slices.Sorted(maps.Keys(scans)) {
+			if scans[table] > 1 {
+				q := pq.QuoteIdentifier
+				sources = append(sources, fmt.Sprintf("%s AS MATERIALIZED (SELECT * FROM %s.%s)", q(table), q(view.Schema), q(table)))
+			}
+		}
 		for _, src := range view.Sources {
 			if src.Table == "" || src.ID == "" || (len(src.Relations) == 0 && len(src.States) == 0 && len(src.Missing) == 0) {
 				return "", fmt.Errorf("%s: explicit source table, id and edges required", view.View)
@@ -177,13 +193,16 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 					return "", fmt.Errorf("%s: secondary views require forward relations", view.View)
 				}
 			}
-			local := tupleMapping{Schema: view.Schema, Conventions: m.Conventions, Types: map[string]tupleTable{src.Type: src.tupleTable}}
+			local := tupleMapping{materialized: scans[src.Table] > 1, Schema: view.Schema, Conventions: m.Conventions, Types: map[string]tupleTable{src.Type: src.tupleTable}}
 			// Explicit sources can be views, which have no foreign key catalog.
 			p, err := local.branches(ctx, defs, nil)
 			if err != nil {
 				return "", fmt.Errorf("%s: %w", view.View, err)
 			}
 			branches = append(branches, p...)
+		}
+		if len(sources) > 0 && len(branches) > 0 {
+			branches[0] = "WITH " + strings.Join(sources, ",\n") + "\n" + branches[0]
 		}
 		if err := emit(view.Schema, view.View, branches); err != nil {
 			return "", err
@@ -247,6 +266,13 @@ func (m tupleMapping) branches(ctx context.Context, defs []schema.TypeDefinition
 	return parts, nil
 }
 
+func (m tupleMapping) sourceName(table string) string {
+	if m.materialized {
+		return pq.QuoteIdentifier(table)
+	}
+	return pq.QuoteIdentifier(m.Schema) + "." + pq.QuoteIdentifier(table)
+}
+
 // selectRelation emits one branch of the view. A reverse edge uses the
 // subject's row as the source, so discovery and projection both swap ends.
 func (m tupleMapping) selectRelation(ctx context.Context, db *sql.DB, object, rel, subject string) (string, error) {
@@ -303,8 +329,8 @@ func (m tupleMapping) selectRelation(ctx context.Context, db *sql.DB, object, re
 	}
 	return fmt.Sprintf(`SELECT %s::text AS subject_type, %s::text AS subject_id,
        %s::text AS relation, %s::text AS object_type, %s::text AS object_id
-FROM %s.%s
-WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')%s`, pq.QuoteLiteral(subject), subjectID, pq.QuoteLiteral(rel), pq.QuoteLiteral(object), objectID, q(m.Schema), q(source.Table), subjectID, objectID, predicate.String()), nil
+FROM %s
+WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')%s`, pq.QuoteLiteral(subject), subjectID, pq.QuoteLiteral(rel), pq.QuoteLiteral(object), objectID, m.sourceName(source.Table), subjectID, objectID, predicate.String()), nil
 }
 
 func (m tupleMapping) foreignKey(ctx context.Context, db *sql.DB, from, to tupleTable, column string) (string, error) {
@@ -377,8 +403,8 @@ func (m tupleMapping) selectStates(name string, t tupleTable, relations map[stri
 		return "", fmt.Errorf("empty states mapping")
 	}
 	return fmt.Sprintf(`SELECT fact.subject_type, '*'::text AS subject_id, fact.relation, %s::text AS object_type, src.%s::text AS object_id
-FROM %s.%s src CROSS JOIN LATERAL (VALUES
+FROM %s src CROSS JOIN LATERAL (VALUES
   %s
 ) fact(subject_type,relation,active)
-WHERE fact.active AND src.%s::text NOT IN ('', '*')`, pq.QuoteLiteral(name), pq.QuoteIdentifier(t.ID), pq.QuoteIdentifier(m.Schema), pq.QuoteIdentifier(t.Table), strings.Join(rows, ",\n  "), pq.QuoteIdentifier(t.ID)), nil
+WHERE fact.active AND src.%s::text NOT IN ('', '*')`, pq.QuoteLiteral(name), pq.QuoteIdentifier(t.ID), m.sourceName(t.Table), strings.Join(rows, ",\n  "), pq.QuoteIdentifier(t.ID)), nil
 }

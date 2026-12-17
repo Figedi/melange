@@ -202,6 +202,10 @@ func TestAssociationViews(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	shared, err := build(strings.Replace(config, "table: managers", "table: members", 1))
+	if err != nil || strings.Count(shared, `FROM "membership"."members"`) != 1 || strings.Count(shared, `FROM "members"`) != 2 || !strings.Contains(shared, "AS MATERIALIZED") || strings.Contains(got, "MATERIALIZED") {
+		t.Fatalf("expected one scan of repeated source, got %s (%v)", shared, err)
+	}
 	for from, to := range map[string]string{"membership": "public;", "active: true": "active: null", "blocked: false": "wrong: 'no'", "facts": "bad view", "type: group": "type: unknown", "members, id: team": "members", "column: staff": "reverse: true", "active: true, blocked: false": "", "lead: {column: staff": "unknown: {column: staff"} {
 		if _, err := build(strings.Replace(config, from, to, 1)); err == nil {
 			t.Errorf("accepted %s", to)

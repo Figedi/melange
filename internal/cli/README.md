@@ -105,3 +105,8 @@ Name the object ID and select forward edges explicitly. Foreign key
 discovery applies only to the default mapping. Boolean conditions are
 combined with AND. NULL matches neither true nor false. The caller
 controls which views are exposed to the policy engine.
+
+MEL-009 shares a materialized CTE across branches of one association
+view that read the same source. The query evaluates each repeated
+source once. Single-use inputs and primary mappings retain their direct
+scans, allowing predicates to reach the original table.
