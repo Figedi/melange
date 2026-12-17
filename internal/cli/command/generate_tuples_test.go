@@ -106,3 +106,69 @@ FROM "public"."team"`},
 		})
 	}
 }
+
+func TestStateMapping(t *testing.T) {
+	defs, err := parser.ParseSchemaString(`model
+ schema 1.1
+type user
+type ticket
+ relations
+  define owner: [user]
+  define open: [user:*]
+  define closed: [user:*]
+  define read: open and owner
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		states string
+		ok     bool
+	}{
+		{`{status: {closed: ["Won't fix", Done], open: [Pending]}}`, true},
+		{"{status: {owner: [Open]}}", false}, {"{status: {read: [Open]}}", false},
+		{"{status: {unknown: [Open]}}", false}, {"{status: {open: []}}", false},
+		{"{'bad;': {open: [Open]}}", false}, {"{a: {open: [a]}, b: {open: [b]}}", false},
+		{"{}", false},
+	} {
+		m, err := readMapping([]byte("mapping: {types: {ticket: {states: " + tc.states + "}}}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, err := m.generate(t.Context(), defs, nil)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v %s", tc.states, err, sql)
+		}
+		if tc.ok && (strings.Count(sql, "FROM ") != 1 || !strings.Contains(sql, "'Won''t fix'") || strings.Contains(sql, "owner")) {
+			t.Fatal(sql)
+		}
+	}
+}
+
+func TestMissingMapping(t *testing.T) {
+	defs, err := parser.ParseSchemaString(`model
+ schema 1.1
+type user
+type ticket
+ relations
+  define owner: [user]
+  define vacant: [user:*]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []string{"vacant: owner_id", "owner: owner_id", "vacant: 'bad;'"} {
+		m, err := readMapping([]byte("mapping: {types: {ticket: {missing: {" + item + "}}}}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, err := m.generate(t.Context(), defs, nil)
+		if item == "vacant: owner_id" {
+			if err != nil || !strings.Contains(sql, `src."owner_id" IS NULL`) {
+				t.Fatalf("%v %s", err, sql)
+			}
+		} else if err == nil {
+			t.Fatalf("accepted %s", item)
+		}
+	}
+}

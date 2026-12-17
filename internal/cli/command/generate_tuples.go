@@ -29,6 +29,8 @@ type tupleMapping struct {
 type tupleTable struct {
 	Table, ID string
 	Relations map[string]tupleRelation
+	States    map[string]map[string][]string
+	Missing   map[string]string
 }
 type tupleRelation struct {
 	Column   string
@@ -143,7 +145,14 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 			return "", fmt.Errorf("%s: invalid table or ID", name)
 		}
 		names := slices.Sorted(maps.Keys(t.Relations))
-		if t.Relations == nil {
+		if t.States != nil || t.Missing != nil {
+			part, err := m.selectStates(name, t, types[name])
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", name, err)
+			}
+			parts = append(parts, part)
+		}
+		if t.Relations == nil && t.States == nil && t.Missing == nil {
 			names = slices.Sorted(maps.Keys(types[name]))
 		}
 		for _, rel := range names {
@@ -236,4 +245,59 @@ AND b.attname=$4 AND ($5::text='' OR a.attname::text=$5)
 		return "", fmt.Errorf("expected one matching foreign key to %s.%s, found %d", to.Table, to.ID, len(matches))
 	}
 	return matches[0], nil
+}
+
+// MEL-006. Explicit column values supply wildcard facts, never a subject ID.
+// A single lateral projection keeps the number of source scans independent
+// of the number of states. Only an explicit missing mapping matches NULL.
+func (m tupleMapping) selectStates(name string, t tupleTable, relations map[string][]schema.SubjectTypeRef) (string, error) {
+	var rows []string
+	seen := make(map[string]bool)
+	add := func(rel, predicate string) error {
+		refs := relations[rel]
+		if len(refs) != 1 || !refs[0].Wildcard || refs[0].Relation != "" || seen[rel] {
+			return fmt.Errorf("%s must map a unique direct wildcard relation", rel)
+		}
+		seen[rel] = true
+		rows = append(rows, fmt.Sprintf("(%s,%s,%s)", pq.QuoteLiteral(refs[0].Type), pq.QuoteLiteral(rel), predicate))
+		return nil
+	}
+	for _, rel := range slices.Sorted(maps.Keys(t.Missing)) {
+		col := t.Missing[rel]
+		if !tupleName.MatchString(col) {
+			return "", fmt.Errorf("invalid nullable column %q", col)
+		}
+		if err := add(rel, "src."+pq.QuoteIdentifier(col)+" IS NULL"); err != nil {
+			return "", err
+		}
+	}
+	for _, column := range slices.Sorted(maps.Keys(t.States)) {
+		edges := t.States[column]
+		if !tupleName.MatchString(column) || len(edges) == 0 {
+			return "", fmt.Errorf("invalid state column %q", column)
+		}
+		for _, rel := range slices.Sorted(maps.Keys(edges)) {
+			if len(edges[rel]) == 0 {
+				return "", fmt.Errorf("empty states for %s", rel)
+			}
+			values := make([]string, len(edges[rel]))
+			for i, v := range edges[rel] {
+				if strings.ContainsRune(v, 0) || v == "" {
+					return "", fmt.Errorf("invalid state for %s", rel)
+				}
+				values[i] = pq.QuoteLiteral(v)
+			}
+			if err := add(rel, fmt.Sprintf("src.%s::text IN (%s)", pq.QuoteIdentifier(column), strings.Join(values, ","))); err != nil {
+				return "", err
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return "", fmt.Errorf("empty states mapping")
+	}
+	return fmt.Sprintf(`SELECT fact.subject_type, '*'::text AS subject_id, fact.relation, %s::text AS object_type, src.%s::text AS object_id
+FROM %s.%s src CROSS JOIN LATERAL (VALUES
+  %s
+) fact(subject_type,relation,active)
+WHERE fact.active AND src.%s::text NOT IN ('', '*')`, pq.QuoteLiteral(name), pq.QuoteIdentifier(t.ID), pq.QuoteIdentifier(m.Schema), pq.QuoteIdentifier(t.Table), strings.Join(rows, ",\n  "), pq.QuoteIdentifier(t.ID)), nil
 }

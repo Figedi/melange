@@ -38,3 +38,31 @@ The CLI commands use this package to:
 2. Environment variables (`MELANGE_*`)
 3. Config file (`melange.yaml`)
 4. Defaults (lowest)
+
+### MEL-006 — Map state and missing values to wildcard relations
+
+`generate tuples` accepts explicit state lists and null checks alongside
+foreign keys. For a ticket with an owner and wildcard relations `open` and
+`unassigned`, a mapping can look like this.
+
+```yaml
+mapping:
+  types:
+    ticket:
+      relations:
+        owner: { column: owner_id }
+      states:
+        status:
+          open: [New, Reopened]
+      missing:
+        unassigned: owner_id
+```
+
+Each state is compared with the column's PostgreSQL text representation.
+An unlisted state or NULL never matches a value list. Only an explicit
+`missing` entry matches NULL. The compiler requires a single direct wildcard
+subject for each conditional relation. Use these facts as conditions in
+the model with the relevant ownership or membership relation. A wildcard
+on its own applies to every subject of that type. As with explicit
+`relations`, supplying either section disables implicit relation discovery
+for that type.
