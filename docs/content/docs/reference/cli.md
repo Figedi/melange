@@ -1062,6 +1062,54 @@ Colours are emitted as 24-bit ANSI true colour so the mapping matches the VS Cod
 
 ## Client Commands
 
+### generate tuples
+
+Generate a view for direct relationships stored on object rows. The command writes SQL for review and never installs it.
+
+```bash
+melange generate tuples --config melange.yaml --schema schema.fga --output tuples.sql
+```
+
+For a document with `define owner: [user]`, this configuration maps `public.documents.created_by` to the subject and `public.documents.id` to the object.
+
+```yaml
+mapping:
+  schema: public
+  view_schema: portal
+  view: mapped_tuples
+  conventions:
+    table: "{type}"
+    id: "{table}_id"
+    column: "{relation}_id"
+  types:
+    user:
+      table: users
+      id: id
+      relations: {}
+    document:
+      table: documents
+      id: id
+      relations:
+        owner:
+          column: created_by
+```
+
+The example shows the default conventions. Only listed types generate rows. Omit
+`relations` to include all directly assignable relations, or list a subset with
+`{}` for each conventional column. An empty map at `relations` selects none.
+Computed-only relations are skipped during discovery. Explicitly selecting one,
+or selecting a wildcard, userset or multi-type relation, fails generation.
+IDs must be nonempty and cannot equal `*`. NULL IDs produce no tuples.
+
+By default the view is `melange_tuples` in the source schema (default `public`).
+Create the destination schema first. Combine a differently named view with
+handwritten branches for join tables or filtered grants in `melange_tuples`.
+Omit `--output` to print SQL. Offline generation trusts column mappings.
+With `--dsn`, PostgreSQL must have exactly one validated single-column foreign
+key matching the target table and ID for each selected relation. Set `column`
+to disambiguate. Review inferred columns carefully when several relations
+share a subject type.
+
 ### generate client
 
 Generate type-safe client code from your schema: type and relation constants, constructors, and the exact names of the accessible functions migrate installs. See [Generated Code](../generated-code/) for the output.

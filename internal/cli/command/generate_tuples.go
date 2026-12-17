@@ -1,0 +1,197 @@
+package command
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/lib/pq"
+	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/pthm/melange/pkg/parser"
+	"github.com/pthm/melange/pkg/schema"
+)
+
+type tupleMapping struct {
+	Schema, View string
+	ViewSchema   string `yaml:"view_schema"`
+	Conventions  struct{ Table, ID, Column string }
+	Types        map[string]tupleTable
+}
+type tupleTable struct {
+	Table, ID string
+	Relations map[string]struct{ Column string }
+}
+
+func init() {
+	var path, output, dsn string
+	cmd := &cobra.Command{Use: "tuples", Short: "Generate a PostgreSQL tuple view from direct relations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		data, err := os.ReadFile(configPath)
+		if err != nil {
+			return fmt.Errorf("read tuple mapping config: %w", err)
+		}
+		m, err := readMapping(data)
+		if err != nil {
+			return err
+		}
+		defs, err := parser.ParseSchema(resolveString(path, cfg.Schema))
+		if err != nil {
+			return err
+		}
+		var db *sql.DB
+		if dsn != "" {
+			db, err = sql.Open("postgres", dsn)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+		}
+		view, err := m.generate(cmd.Context(), defs, db)
+		if err != nil {
+			return err
+		}
+		if output == "-" {
+			_, err = fmt.Fprint(cmd.OutOrStdout(), view)
+			return err
+		}
+		return os.WriteFile(output, []byte(view), 0644)
+	}}
+	cmd.Flags().StringVar(&path, "schema", "", "OpenFGA schema path")
+	cmd.Flags().StringVar(&output, "output", "-", "SQL file or - for stdout")
+	cmd.Flags().StringVar(&dsn, "dsn", "", "PostgreSQL connection for foreign key discovery")
+	generateCmd.AddCommand(cmd)
+}
+
+// Preserve empty maps and reject misspellings that could broaden a selection.
+func readMapping(data []byte) (tupleMapping, error) {
+	var root struct{ Mapping yaml.Node }
+	var m tupleMapping
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return m, err
+	}
+	// A null selection must never silently become automatic discovery.
+	pending := []*yaml.Node{&root.Mapping}
+	for len(pending) > 0 {
+		node := pending[0]
+		pending = pending[1:]
+		if node.Kind == yaml.AliasNode || node.ShortTag() == "!!null" {
+			return m, fmt.Errorf("mapping requires explicit values, use {} for empty mappings")
+		}
+		pending = append(pending, node.Content...)
+	}
+	raw, err := yaml.Marshal(&root.Mapping)
+	if err != nil {
+		return m, err
+	}
+	d := yaml.NewDecoder(bytes.NewReader(raw))
+	d.KnownFields(true)
+	if err = d.Decode(&m); err != nil {
+		return m, err
+	}
+	if len(m.Types) == 0 {
+		return m, fmt.Errorf("mapping.types is required")
+	}
+	return m, nil
+}
+
+var tupleName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
+
+func (m tupleMapping) table(name string) tupleTable {
+	t := m.Types[name]
+	t.Table = cmp.Or(t.Table, strings.ReplaceAll(cmp.Or(m.Conventions.Table, "{type}"), "{type}", name))
+	t.ID = cmp.Or(t.ID, strings.ReplaceAll(cmp.Or(m.Conventions.ID, "{table}_id"), "{table}", t.Table))
+	return t
+}
+
+func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition, db *sql.DB) (string, error) {
+	m.Schema = cmp.Or(m.Schema, "public")
+	m.ViewSchema = cmp.Or(m.ViewSchema, m.Schema)
+	m.View = cmp.Or(m.View, "melange_tuples")
+	for _, name := range []string{m.Schema, m.ViewSchema, m.View} {
+		if !tupleName.MatchString(name) {
+			return "", fmt.Errorf("invalid SQL identifier %q", name)
+		}
+	}
+	types := map[string]map[string][]schema.SubjectTypeRef{}
+	for _, def := range defs {
+		types[def.Name] = map[string][]schema.SubjectTypeRef{}
+		for _, r := range def.Relations {
+			types[def.Name][r.Name] = r.SubjectTypeRefs
+		}
+	}
+	var parts []string
+	q := pq.QuoteIdentifier
+	for _, name := range slices.Sorted(maps.Keys(m.Types)) {
+		t := m.table(name)
+		if types[name] == nil {
+			return "", fmt.Errorf("unknown mapped type %q", name)
+		}
+		if !tupleName.MatchString(t.Table) || !tupleName.MatchString(t.ID) {
+			return "", fmt.Errorf("%s: invalid table or ID", name)
+		}
+		names := slices.Sorted(maps.Keys(t.Relations))
+		if t.Relations == nil {
+			names = slices.Sorted(maps.Keys(types[name]))
+		}
+		for _, rel := range names {
+			refs := types[name][rel]
+			if len(refs) == 0 && t.Relations == nil {
+				continue
+			}
+			if len(refs) != 1 || refs[0].Relation != "" || refs[0].Wildcard {
+				return "", fmt.Errorf("%s.%s: expected one direct subject type", name, rel)
+			}
+			target := refs[0].Type
+			col := t.Relations[rel].Column
+			if db != nil {
+				var err error
+				col, err = m.foreignKey(ctx, db, t, m.table(target), col)
+				if err != nil {
+					return "", fmt.Errorf("%s.%s: %w", name, rel, err)
+				}
+			} else if col == "" {
+				col = strings.ReplaceAll(cmp.Or(m.Conventions.Column, "{relation}_id"), "{relation}", rel)
+			}
+			if !tupleName.MatchString(col) {
+				return "", fmt.Errorf("%s.%s: invalid column %q", name, rel, col)
+			}
+			parts = append(parts, fmt.Sprintf(`SELECT %s::text AS subject_type, %s::text AS subject_id,
+       %s::text AS relation, %s::text AS object_type, %s::text AS object_id
+FROM %s.%s
+WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')`, pq.QuoteLiteral(target), q(col), pq.QuoteLiteral(rel), pq.QuoteLiteral(name), q(t.ID), q(m.Schema), q(t.Table), q(col), q(t.ID)))
+		}
+	}
+	if len(parts) == 0 {
+		return "", fmt.Errorf("no direct relations selected")
+	}
+	return fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s;\n", q(m.ViewSchema), q(m.View), strings.Join(parts, "\nUNION ALL\n")), nil
+}
+
+func (m tupleMapping) foreignKey(ctx context.Context, db *sql.DB, from, to tupleTable, column string) (string, error) {
+	var matches pq.StringArray
+	err := db.QueryRowContext(ctx, `
+SELECT array_agg(DISTINCT a.attname::text)
+FROM pg_catalog.pg_constraint c
+JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=c.conkey[1]
+JOIN pg_catalog.pg_attribute b ON b.attrelid=c.confrelid AND b.attnum=c.confkey[1]
+WHERE c.contype='f' AND c.convalidated AND cardinality(c.conkey)=1
+AND c.conrelid=to_regclass(format('%I.%I',$1::text,$2::text))
+AND c.confrelid=to_regclass(format('%I.%I',$1::text,$3::text))
+AND b.attname=$4 AND ($5::text='' OR a.attname::text=$5)
+`, m.Schema, from.Table, to.Table, to.ID, column).Scan(&matches)
+	if err != nil {
+		return "", err
+	}
+	if len(matches) != 1 {
+		return "", fmt.Errorf("expected one matching foreign key to %s.%s, found %d", to.Table, to.ID, len(matches))
+	}
+	return matches[0], nil
+}
