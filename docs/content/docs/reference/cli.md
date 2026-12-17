@@ -1064,7 +1064,7 @@ Colours are emitted as 24-bit ANSI true colour so the mapping matches the VS Cod
 
 ### generate tuples
 
-Generate a view for direct relationships stored on object rows. The command writes SQL for review and never installs it.
+Generate a view for direct relationships from existing tables. The command writes SQL for review and never installs it.
 
 ```bash
 melange generate tuples --config melange.yaml --schema schema.fga --output tuples.sql
@@ -1101,12 +1101,34 @@ Computed-only relations are skipped during discovery. Explicitly selecting one,
 or selecting a wildcard, userset or multi-type relation, fails generation.
 IDs must be nonempty and cannot equal `*`. NULL IDs produce no tuples.
 
+For a team with `define documents: [document]` and
+`define organization: [organization]`, map documents back to their team using
+the foreign key on the document row. Give every team the same organization.
+
+```yaml
+mapping:
+  types:
+    document: {table: docs, id: pk, relations: {}}
+    team:
+      relations:
+        documents: {reverse: true, column: owner_team_id}
+        organization: {constant: main}
+```
+
+The reverse mapping reads `docs.pk` as the subject ID and `docs.owner_team_id`
+as the object ID. Offline, the conventional reverse column uses the object
+type in place of `{relation}`, here `team_id`. The constant mapping emits
+`organization:main` for every team row. It needs no organization table.
+Constants must be nonblank direct IDs without `#` and cannot be combined
+with a column or a reverse mapping.
+
 By default the view is `melange_tuples` in the source schema (default `public`).
 Create the destination schema first. Combine a differently named view with
 handwritten branches for join tables or filtered grants in `melange_tuples`.
 Omit `--output` to print SQL. Offline generation trusts column mappings.
 With `--dsn`, PostgreSQL must have exactly one validated single-column foreign
-key matching the target table and ID for each selected relation. Set `column`
+key matching the target table and ID for each nonconstant relation. Reverse
+mappings discover keys from the subject table to the object. Set `column`
 to disambiguate. Review inferred columns carefully when several relations
 share a subject type.
 

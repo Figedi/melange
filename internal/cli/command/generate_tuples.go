@@ -28,7 +28,12 @@ type tupleMapping struct {
 }
 type tupleTable struct {
 	Table, ID string
-	Relations map[string]struct{ Column string }
+	Relations map[string]tupleRelation
+}
+type tupleRelation struct {
+	Column   string
+	Reverse  bool
+	Constant *string
 }
 
 func init() {
@@ -149,30 +154,67 @@ func (m tupleMapping) generate(ctx context.Context, defs []schema.TypeDefinition
 			if len(refs) != 1 || refs[0].Relation != "" || refs[0].Wildcard {
 				return "", fmt.Errorf("%s.%s: expected one direct subject type", name, rel)
 			}
-			target := refs[0].Type
-			col := t.Relations[rel].Column
-			if db != nil {
-				var err error
-				col, err = m.foreignKey(ctx, db, t, m.table(target), col)
-				if err != nil {
-					return "", fmt.Errorf("%s.%s: %w", name, rel, err)
-				}
-			} else if col == "" {
-				col = strings.ReplaceAll(cmp.Or(m.Conventions.Column, "{relation}_id"), "{relation}", rel)
+			part, err := m.selectRelation(ctx, db, name, rel, refs[0].Type)
+			if err != nil {
+				return "", fmt.Errorf("%s.%s: %w", name, rel, err)
 			}
-			if !tupleName.MatchString(col) {
-				return "", fmt.Errorf("%s.%s: invalid column %q", name, rel, col)
-			}
-			parts = append(parts, fmt.Sprintf(`SELECT %s::text AS subject_type, %s::text AS subject_id,
-       %s::text AS relation, %s::text AS object_type, %s::text AS object_id
-FROM %s.%s
-WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')`, pq.QuoteLiteral(target), q(col), pq.QuoteLiteral(rel), pq.QuoteLiteral(name), q(t.ID), q(m.Schema), q(t.Table), q(col), q(t.ID)))
+			parts = append(parts, part)
 		}
 	}
 	if len(parts) == 0 {
 		return "", fmt.Errorf("no direct relations selected")
 	}
 	return fmt.Sprintf("CREATE OR REPLACE VIEW %s.%s AS\n%s;\n", q(m.ViewSchema), q(m.View), strings.Join(parts, "\nUNION ALL\n")), nil
+}
+
+// selectRelation emits one branch of the view. A reverse edge uses the
+// subject's row as the source, so discovery and projection both swap ends.
+func (m tupleMapping) selectRelation(ctx context.Context, db *sql.DB, object, rel, subject string) (string, error) {
+	source, target := m.table(object), m.table(subject)
+	edge := source.Relations[rel]
+	q := pq.QuoteIdentifier
+	objectID := q(source.ID)
+	var subjectID string
+	if edge.Constant != nil {
+		if edge.Column != "" || edge.Reverse {
+			return "", fmt.Errorf("constant cannot be combined with column or reverse")
+		}
+		id := *edge.Constant
+		if strings.TrimSpace(id) == "" || id == "*" || strings.ContainsAny(id, "#\x00") {
+			return "", fmt.Errorf("invalid constant subject ID %q", id)
+		}
+		subjectID = pq.QuoteLiteral(id)
+	} else {
+		key := rel
+		if edge.Reverse {
+			source, target = target, source
+			if !tupleName.MatchString(source.Table) || !tupleName.MatchString(source.ID) {
+				return "", fmt.Errorf("invalid subject table or ID")
+			}
+			key = object
+		}
+		col := edge.Column
+		if db != nil {
+			var err error
+			col, err = m.foreignKey(ctx, db, source, target, col)
+			if err != nil {
+				return "", err
+			}
+		} else if col == "" {
+			col = strings.ReplaceAll(cmp.Or(m.Conventions.Column, "{relation}_id"), "{relation}", key)
+		}
+		if !tupleName.MatchString(col) {
+			return "", fmt.Errorf("invalid column %q", col)
+		}
+		subjectID = q(col)
+		if edge.Reverse {
+			subjectID, objectID = q(source.ID), subjectID
+		}
+	}
+	return fmt.Sprintf(`SELECT %s::text AS subject_type, %s::text AS subject_id,
+       %s::text AS relation, %s::text AS object_type, %s::text AS object_id
+FROM %s.%s
+WHERE %s::text NOT IN ('', '*') AND %s::text NOT IN ('', '*')`, pq.QuoteLiteral(subject), subjectID, pq.QuoteLiteral(rel), pq.QuoteLiteral(object), objectID, q(m.Schema), q(source.Table), subjectID, objectID), nil
 }
 
 func (m tupleMapping) foreignKey(ctx context.Context, db *sql.DB, from, to tupleTable, column string) (string, error) {
